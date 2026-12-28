@@ -72,8 +72,8 @@ function pullsPage(items) {
   return jsonRes(items);
 }
 
-const PR_A = { number: 1, title: 'A', head: { ref: 'cms/posts/a' }, updated_at: 't1', user: { login: 'alice' }, html_url: 'u1' };
-const PR_B = { number: 2, title: 'B', head: { ref: 'cms/posts/b' }, updated_at: 't2', user: { login: 'bob' }, html_url: 'u2' };
+const PR_A = { number: 1, title: 'A', base: { ref: 'main' }, head: { ref: 'cms/posts/a', repo: { full_name: 'test-owner/test-repo' } }, updated_at: 't1', user: { login: 'alice' }, html_url: 'u1' };
+const PR_B = { number: 2, title: 'B', base: { ref: 'main' }, head: { ref: 'cms/posts/b', repo: { full_name: 'test-owner/test-repo' } }, updated_at: 't2', user: { login: 'bob' }, html_url: 'u2' };
 
 // --- onRequestGet ---
 
@@ -103,7 +103,12 @@ test('onRequestGet: bulk mode on (setting=none), no scratch', async () => {
 test('onRequestGet: with a token, lists and filters to cms/* PRs only', async () => {
   const mock = mockFetch([
     ['pages/projects/fake-project', cfProject('all')],
-    ['repos/test-owner/test-repo/pulls', pullsPage([PR_A, { ...PR_B, head: { ref: 'unrelated' } }])],
+    ['repos/test-owner/test-repo/pulls', pullsPage([
+      PR_A,
+      { ...PR_B, head: { ...PR_B.head, ref: 'unrelated' } },
+      { ...PR_B, base: { ref: 'feat/other' } }, // a draft made on a preview branch
+      { ...PR_B, head: { ...PR_B.head, repo: { full_name: 'someone/fork' } } },
+    ])],
   ]);
   globalThis.fetch = mock.fn;
   const res = await onRequestGet({ request: req(null, 'my-token'), env: BASE_ENV });

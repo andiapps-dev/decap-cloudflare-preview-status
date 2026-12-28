@@ -221,16 +221,36 @@ it's inspectable — delete it manually via GitHub once resolved; a future
 `cleanup-worker` enhancement could target `bulk-publish-*` branches, but
 doesn't yet.
 
-## GitHub/Cloudflare status widget
+## Cybertron Developer Mode panel
 
-`public/admin/preview-status.js` also shows a small, persistent indicator
-in the bottom-right corner of every `/admin` page — GitHub's and
+`public/admin/preview-status.js` also puts a small panel in the bottom-right
+corner of every `/admin` page: GitHub and Cloudflare status, and **Publish
+drafts…**.
+
+### Publish drafts
+
+Publishes the open `cms/*` drafts of **the branch this `/admin` is editing**
+(`backend.branch` in `config.yml`) as one commit, so there is one build. It
+works on preview branches as well as `main`, needs no server function or
+Cloudflare token, and does not use Bulk Mode.
+
+It lists each draft with its status and asks before doing anything; all are
+ticked, so untick what should wait. A draft is left out, with the reason,
+when a file it changes has also changed on the branch since it was started,
+even if on different lines: publish that one from the editor. If anything
+else lands on the branch while publishing, nothing is published.
+
+### Status
+
+The panel shows GitHub's and
 Cloudflare's own current status (✅ operational, ⚠️ minor/major incident,
 ❌ critical, ❔ couldn't check), checked once on page load and every 15
 minutes after. Both use the real, public [Atlassian Statuspage
 API](https://www.atlassian.com/software/statuspage) GitHub and Cloudflare
-each publish (`githubstatus.com`/`cloudflarestatus.com`'s own
-`/api/v2/status.json`) — confirmed directly that both send
+each publish. For Cloudflare the overall indicator is not used: it covers
+every data centre in the world and is nearly always "degraded", so only
+Pages, Workers, CDN/Cache, Authoritative DNS, API and Dashboard are counted.
+Confirmed directly that both send
 `Access-Control-Allow-Origin: *`, i.e. they're deliberately meant to be
 fetched client-side like this. No token, no server-side Function, no new
 env var of any kind — this is the simplest piece of the whole package.

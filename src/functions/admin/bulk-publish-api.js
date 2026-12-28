@@ -246,6 +246,10 @@ async function listOpenCmsPulls(env, token) {
     page++;
   }
   return prs
+    // This page publishes into main, so a draft aimed at another branch
+    // would carry that whole branch in with it. Forks can name a branch
+    // cms/... too, so only the repo's own branches count.
+    .filter((pr) => pr.base?.ref === 'main' && pr.head?.repo?.full_name === env.GITHUB_REPO)
     .filter((pr) => pr.head?.ref?.startsWith(CMS_BRANCH_PREFIX))
     .map((pr) => ({
       number: pr.number,

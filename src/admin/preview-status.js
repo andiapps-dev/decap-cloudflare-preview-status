@@ -263,70 +263,350 @@
     })
     .catch(() => {});
 
-  // Small, persistent GitHub/Cloudflare status indicator, bottom-right —
-  // deliberately separate from showNotice()'s banners above (those are
-  // transient, dismissible, about THIS admin's own build status; this is
-  // a standing "are the two services everything here depends on
-  // currently healthy" check, useful on its own even with nothing being
-  // saved right now). Both status pages are the real, public Atlassian
-  // Statuspage JSON APIs GitHub/Cloudflare themselves publish (confirmed
-  // directly: both send Access-Control-Allow-Origin: *, meaning they're
-  // deliberately meant to be fetched client-side like this, not just
-  // viewed in a browser tab) — no token, no server-side Function, no new
-  // secret of any kind needed for this.
-  const STATUS_ENDPOINTS = [
-    { label: 'GitHub', url: 'https://www.githubstatus.com/api/v2/status.json' },
-    { label: 'Cloudflare', url: 'https://www.cloudflarestatus.com/api/v2/status.json' },
-  ];
+  // ------------------------------------------------------------------
+  // Publish drafts, straight from the browser.
+  //
+  // Publishes into whatever branch this /admin is editing (read from
+  // config.yml), so it works on a preview branch as well as on main, with
+  // no server function and no extra secret. Everything chosen goes in as
+  // ONE commit, so there is one build. That commit lists each draft's head
+  // as a parent, which is what makes GitHub mark their PRs as merged.
+  const GITHUB_API = 'https://api.github.com';
+
+  async function github(token, path, method, body) {
+    const res = await fetch(`${GITHUB_API}${path}`, {
+      method: method || 'GET',
+      cache: 'no-store',
+      headers: { Accept: 'application/vnd.github+json', Authorization: `token ${token}` },
+      body: body ? JSON.stringify(body) : undefined,
+    });
+    if (!res.ok) {
+      const error = new Error(`GitHub said ${res.status} to ${method || 'GET'} ${path}`);
+      error.status = res.status;
+      throw error;
+    }
+    return res.status === 204 ? null : res.json();
+  }
+
+  // The repo and branch the editor is working on, from the `backend:` block.
+  function parseBackend(yaml) {
+    const block = /^backend:[ \t]*\r?\n((?:[ \t]+.*(?:\r?\n|$)|[ \t]*\r?\n)+)/m.exec(yaml);
+    const read = (key) => {
+      const line = block && new RegExp(`^[ \\t]+${key}:[ \\t]*['"]?([^'"\\s#]+)`, 'm').exec(block[1]);
+      return line ? line[1] : null;
+    };
+    const repo = read('repo');
+    return repo ? { repo, branch: read('branch') || 'master' } : null;
+  }
+
+  function draftStatus(pr) {
+    const names = (pr.labels || []).map((label) => label.name);
+    if (names.some((name) => name.endsWith('/pending_publish'))) return 'Ready';
+    if (names.some((name) => name.endsWith('/pending_review'))) return 'In review';
+    return 'Draft';
+  }
+
+  async function filesAt(token, repo, commitSha) {
+    const tree = await github(token, `/repos/${repo}/git/trees/${commitSha}?recursive=1`);
+    if (tree.truncated) throw new Error('This repository is too large to publish from here.');
+    return new Map(tree.tree.filter((item) => item.type !== 'tree').map((item) => [item.path, item]));
+  }
+
+  const same = (a, b) => (a && a.sha) === (b && b.sha) && (a && a.mode) === (b && b.mode);
+
+  // Works out what publishing would do, without changing anything.
+  async function planPublish(token, repo, branch) {
+    const pulls = [];
+    for (let page = 1; ; page += 1) {
+      const batch = await github(token, `/repos/${repo}/pulls?state=open&base=${encodeURIComponent(branch)}&per_page=100&page=${page}`);
+      pulls.push(...batch);
+      if (batch.length < 100) break;
+    }
+    // Only the editor's own drafts aimed at this branch. A fork can name its
+    // branch cms/... too, so those are left out.
+    const drafts = pulls
+      .filter((pr) => pr.base.ref === branch && pr.head.ref.startsWith('cms/'))
+      .filter((pr) => pr.head.repo && pr.head.repo.full_name === repo)
+      .sort((a, b) => a.number - b.number)
+      .map((pr) => ({
+        number: pr.number,
+        branch: pr.head.ref,
+        sha: pr.head.sha,
+        name: pr.head.ref.slice('cms/'.length).replace('/', ' / '),
+        status: draftStatus(pr),
+        changes: [],
+        problem: null,
+      }));
+
+    const ref = await github(token, `/repos/${repo}/git/ref/heads/${branch}`);
+    const baseSha = ref.object.sha;
+    if (!drafts.length) return { repo, branch, baseSha, drafts };
+
+    const baseFiles = await filesAt(token, repo, baseSha);
+    for (const draft of drafts) {
+      const compare = await github(token, `/repos/${repo}/compare/${baseSha}...${draft.sha}?per_page=1`);
+      const startFiles = await filesAt(token, repo, compare.merge_base_commit.sha);
+      const draftFiles = await filesAt(token, repo, draft.sha);
+      for (const path of new Set([...startFiles.keys(), ...draftFiles.keys()])) {
+        const before = startFiles.get(path);
+        const after = draftFiles.get(path);
+        const now = baseFiles.get(path);
+        if (same(before, after) || same(now, after)) continue;
+        if (!same(now, before)) {
+          draft.problem = `${path} was changed on ${branch} after this draft was started`;
+          break;
+        }
+        draft.changes.push(
+          after
+            ? { path, mode: after.mode, type: after.type, sha: after.sha }
+            : { path, mode: before.mode, type: before.type, sha: null }
+        );
+      }
+    }
+    return { repo, branch, baseSha, drafts };
+  }
+
+  // Two chosen drafts may not set the same file to different things.
+  function findClash(drafts) {
+    const seen = new Map();
+    for (const draft of drafts) {
+      for (const change of draft.changes) {
+        const other = seen.get(change.path);
+        if (other && other.sha !== change.sha) {
+          return `"${other.name}" and "${draft.name}" both change ${change.path}. Publish one, then the other from the editor.`;
+        }
+        seen.set(change.path, { sha: change.sha, name: draft.name });
+      }
+    }
+    return null;
+  }
+
+  async function publishDrafts(token, plan, numbers, wait) {
+    const { repo, branch, baseSha } = plan;
+    const chosen = plan.drafts.filter((draft) => numbers.includes(draft.number) && !draft.problem);
+    if (!chosen.length) throw new Error('Nothing was chosen.');
+    const clash = findClash(chosen);
+    if (clash) throw new Error(clash);
+
+    const entries = new Map();
+    chosen.forEach((draft) => draft.changes.forEach((change) => entries.set(change.path, change)));
+    const base = await github(token, `/repos/${repo}/git/commits/${baseSha}`);
+    const tree = entries.size
+      ? (await github(token, `/repos/${repo}/git/trees`, 'POST', { base_tree: base.tree.sha, tree: [...entries.values()] })).sha
+      : base.tree.sha;
+    const commit = await github(token, `/repos/${repo}/git/commits`, 'POST', {
+      message: `Publish ${chosen.length} change${chosen.length === 1 ? '' : 's'} from the CMS\n\n${chosen.map((d) => `- ${d.name} (#${d.number})`).join('\n')}`,
+      tree,
+      parents: [baseSha, ...chosen.map((draft) => draft.sha)],
+    });
+    try {
+      // force:false, so if anything else landed meanwhile nothing is published.
+      await github(token, `/repos/${repo}/git/refs/heads/${branch}`, 'PATCH', { sha: commit.sha, force: false });
+    } catch (e) {
+      if (e.status === 422) throw new Error(`Nothing was published: ${branch} changed while publishing, or it does not allow this. Try again.`);
+      throw e;
+    }
+
+    // Tidy up. From here the publish has happened, so a failure only leaves
+    // a branch behind.
+    const leftover = [];
+    for (const draft of chosen) {
+      try {
+        // Deleting before GitHub has noticed would show the PR as closed
+        // rather than merged.
+        let merged = false;
+        for (let attempt = 0; attempt < 10 && !merged; attempt += 1) {
+          merged = (await github(token, `/repos/${repo}/pulls/${draft.number}`)).merged;
+          if (!merged) await wait(1000);
+        }
+        const head = await github(token, `/repos/${repo}/git/ref/heads/${draft.branch}`);
+        // Saved again since: that newer work stays.
+        if (!merged || head.object.sha !== draft.sha) leftover.push(draft.name);
+        else await github(token, `/repos/${repo}/git/refs/heads/${draft.branch}`, 'DELETE');
+      } catch (e) {
+        if (e.status !== 404) leftover.push(draft.name);
+      }
+    }
+    return { published: chosen.length, commit: commit.sha, leftover };
+  }
+
+  function editorToken() {
+    try {
+      return JSON.parse(localStorage.getItem('decap-cms-user')).token || null;
+    } catch (e) {
+      return null;
+    }
+  }
+
+  function element(tag, text, css) {
+    const node = document.createElement(tag);
+    if (text) node.textContent = text;
+    if (css) node.style.cssText = css;
+    return node;
+  }
+
+  const BUTTON_CSS = 'border:0;border-radius:4px;padding:6px 10px;font:600 12px -apple-system,sans-serif;cursor:pointer;';
+
+  async function openPublishDialog() {
+    if (document.getElementById('publish-dialog')) return;
+    const shade = element('div', '', 'position:fixed;inset:0;z-index:10000;background:rgba(0,0,0,0.55);display:flex;align-items:center;justify-content:center;padding:16px;');
+    shade.id = 'publish-dialog';
+    const box = element('div', '', 'background:#fff;color:#1a1a1a;border-radius:8px;padding:20px;width:100%;max-width:460px;max-height:80vh;overflow:auto;font:14px -apple-system,sans-serif;display:flex;flex-direction:column;gap:12px;');
+    box.setAttribute('role', 'dialog');
+    box.setAttribute('aria-modal', 'true');
+    box.setAttribute('aria-label', 'Publish drafts');
+    const message = element('div', 'Looking for drafts…', 'white-space:pre-line;');
+    const list = element('div', '', 'display:flex;flex-direction:column;gap:8px;');
+    const buttons = element('div', '', 'display:flex;justify-content:flex-end;gap:8px;');
+    const cancel = element('button', 'Cancel', `${BUTTON_CSS}background:#e6e6e6;color:#1a1a1a;`);
+    cancel.type = 'button';
+    cancel.onclick = () => shade.remove();
+    buttons.appendChild(cancel);
+    box.append(element('strong', 'Publish drafts', 'font-size:16px;'), message, list, buttons);
+    shade.appendChild(box);
+    document.body.appendChild(shade);
+
+    try {
+      const token = editorToken();
+      if (!token) throw new Error('Log in to the editor first.');
+      const backend = parseBackend(await (await fetch('/admin/config.yml', { cache: 'no-store' })).text());
+      if (!backend) throw new Error('Could not read the repository from config.yml.');
+      const plan = await planPublish(token, backend.repo, backend.branch);
+      if (!plan.drafts.length) {
+        message.textContent = `There are no drafts waiting on ${plan.branch}.`;
+        cancel.textContent = 'Close';
+        return;
+      }
+      const target = plan.branch === 'main' || plan.branch === 'master' ? `${plan.branch} (the LIVE site)` : `${plan.branch} (preview, not the live site)`;
+      message.textContent = `Ticked drafts will be published to ${target}, together, in one build.`;
+
+      const publish = element('button', '', `${BUTTON_CSS}background:#c62828;color:#fff;`);
+      publish.type = 'button';
+      const boxes = [];
+      const chosen = () => boxes.filter((input) => input.checked).map((input) => Number(input.value));
+      const refresh = () => {
+        publish.textContent = `Yes, publish ${chosen().length}`;
+        publish.disabled = !chosen().length;
+      };
+      plan.drafts.forEach((draft) => {
+        const row = element('label', '', 'display:flex;gap:8px;align-items:flex-start;');
+        const input = element('input');
+        input.type = 'checkbox';
+        input.value = draft.number;
+        input.checked = !draft.problem;
+        input.disabled = !!draft.problem;
+        input.onchange = refresh;
+        boxes.push(input);
+        const text = element('span', `${draft.name} · ${draft.status}`);
+        if (draft.problem) text.appendChild(element('div', `Cannot publish from here: ${draft.problem}.`, 'color:#c62828;font-size:12px;'));
+        row.append(input, text);
+        list.appendChild(row);
+      });
+      refresh();
+      buttons.appendChild(publish);
+
+      publish.onclick = async () => {
+        const numbers = chosen();
+        publish.disabled = true;
+        cancel.disabled = true;
+        publish.textContent = 'Publishing…';
+        try {
+          const result = await publishDrafts(token, plan, numbers, (ms) => new Promise((done) => setTimeout(done, ms)));
+          message.textContent = `✅ Published ${result.published} to ${plan.branch}. The new build takes 1-2 min.` +
+            (result.leftover.length ? `\nThese draft branches were left in place: ${result.leftover.join(', ')}.` : '');
+          list.textContent = '';
+          publish.textContent = 'Reload editor';
+          publish.disabled = false;
+          publish.onclick = () => window.location.reload();
+          cancel.textContent = 'Close';
+        } catch (e) {
+          message.textContent = `❌ ${e.message}`;
+          publish.remove();
+        }
+        cancel.disabled = false;
+      };
+    } catch (e) {
+      message.textContent = `❌ ${e.message}`;
+      cancel.textContent = 'Close';
+    }
+  }
+
+  // ------------------------------------------------------------------
+  // Small, persistent panel, bottom-right: GitHub and Cloudflare health and
+  // the publish button. Deliberately separate from showNotice()'s banners,
+  // which are transient and about this admin's own builds. Both status pages
+  // are public Statuspage APIs that allow browser requests: no secret needed.
+  //
+  // Cloudflare's overall indicator covers every data centre in the world, so
+  // it reads "degraded" almost all the time. Only the services a Pages site
+  // and its editor rely on are counted here.
+  const CLOUDFLARE_GROUP = 'Cloudflare Sites and Services';
+  const CLOUDFLARE_PARTS = ['Pages', 'Workers', 'CDN/Cache', 'Authoritative DNS', 'API', 'Dashboard'];
   const STATUS_CHECK_INTERVAL_MS = 15 * 60 * 1000;
 
   function statusIcon(indicator) {
-    // Atlassian Statuspage's own indicator values, every product using
-    // it (GitHub, Cloudflare, many others) reports one of exactly these
-    // four: https://status.io / statuspage.io's documented set.
     if (indicator === 'none') return '✅';
     if (indicator === 'minor') return '⚠️';
     if (indicator === 'major' || indicator === 'critical') return '❌';
     return '❔'; // unrecognized value — degrade visibly rather than guess
   }
 
+  function githubHealth(data) {
+    return { icon: statusIcon(data.status.indicator), text: data.status.description };
+  }
+
+  function cloudflareHealth(data) {
+    const group = data.components.find((c) => c.group && c.name === CLOUDFLARE_GROUP);
+    const parts = data.components.filter((c) => group && c.group_id === group.id && CLOUDFLARE_PARTS.includes(c.name));
+    if (!parts.length) return { icon: '❔', text: 'Could not check' };
+    const bad = parts.filter((c) => c.status !== 'operational');
+    if (!bad.length) return { icon: '✅', text: 'What we use is operational' };
+    return {
+      icon: bad.some((c) => c.status === 'major_outage') ? '❌' : '⚠️',
+      text: bad.map((c) => `${c.name} ${c.status.replace(/_/g, ' ')}`).join(', '),
+    };
+  }
+
+  const STATUS_ENDPOINTS = [
+    { label: 'GitHub', url: 'https://www.githubstatus.com/api/v2/status.json', read: githubHealth },
+    { label: 'Cloudflare', url: 'https://www.cloudflarestatus.com/api/v2/components.json', read: cloudflareHealth },
+  ];
+
+  const widget = element('div', '',
+    'position:fixed;bottom:12px;right:12px;z-index:9998;max-width:300px;' +
+    'background:#1a1a1a;color:#fff;padding:10px 12px;border-radius:6px;' +
+    'font:12px -apple-system,sans-serif;box-shadow:0 2px 8px rgba(0,0,0,0.3);' +
+    'display:flex;flex-direction:column;gap:6px;');
+  widget.id = 'service-status-widget';
+  const rows = element('div', '', 'display:flex;flex-direction:column;gap:4px;');
+  const publishButton = element('button', 'Publish drafts…', `${BUTTON_CSS}background:#4fc3f7;color:#08222f;`);
+  publishButton.type = 'button';
+  publishButton.onclick = openPublishDialog;
+  widget.append(element('strong', 'Cybertron Developer Mode', 'font-size:13px;letter-spacing:0.3px;'), rows, publishButton);
+
   async function checkServiceStatus() {
     const results = await Promise.all(
-      STATUS_ENDPOINTS.map(async ({ label, url }) => {
+      STATUS_ENDPOINTS.map(async ({ label, url, read }) => {
         try {
           const res = await fetch(url, { cache: 'no-store' });
-          const data = await res.json();
-          return { label, icon: statusIcon(data.status.indicator), text: data.status.description };
+          return { label, ...read(await res.json()) };
         } catch (e) {
-          // A failed check is NOT the same as a confirmed outage — show
-          // a distinct "couldn't check" state rather than a false-clean
-          // green or an alarmist red for what might just be this
-          // browser's own network hiccup.
+          // A failed check is not a confirmed outage.
           return { label, icon: '❔', text: 'Could not check' };
         }
       })
     );
-
-    let widget = document.getElementById('service-status-widget');
-    if (!widget) {
-      widget = document.createElement('div');
-      widget.id = 'service-status-widget';
-      widget.style.cssText =
-        'position:fixed;bottom:12px;right:12px;z-index:9998;' +
-        'background:#1a1a1a;color:#fff;padding:8px 12px;border-radius:6px;' +
-        'font:12px -apple-system,sans-serif;box-shadow:0 2px 8px rgba(0,0,0,0.3);' +
-        'display:flex;flex-direction:column;gap:4px;';
-      document.body.appendChild(widget);
-    }
-    widget.innerHTML = '';
+    rows.textContent = '';
     results.forEach(({ label, icon, text }) => {
-      const row = document.createElement('div');
-      row.textContent = `${icon} ${label}: ${text}`;
+      const row = element('div', `${icon} ${label}: ${text}`);
       row.title = `${label} status, checked ${timestamp()}`;
-      widget.appendChild(row);
+      rows.appendChild(row);
     });
   }
 
+  window.CybertronPanel = { parseBackend, planPublish, publishDrafts, cloudflareHealth };
+
+  document.body.appendChild(widget);
   checkServiceStatus();
   setInterval(checkServiceStatus, STATUS_CHECK_INTERVAL_MS);
 })();
