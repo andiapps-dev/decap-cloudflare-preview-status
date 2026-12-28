@@ -52,8 +52,20 @@ banner, rather than depending on Decap's UI refreshing.
 
 ## Install
 
+The package is on GitHub Packages, which needs a token to install, even
+though the package is public. Create a classic personal access token with
+only `read:packages`, then add an `.npmrc` to your project:
+
+```ini
+@andiapps-dev:registry=https://npm.pkg.github.com
+//npm.pkg.github.com/:_authToken=${NODE_AUTH_TOKEN}
+```
+
+Set `NODE_AUTH_TOKEN` to the token wherever you install, including your
+Cloudflare Pages build variables. Never commit the token itself.
+
 ```bash
-npm install github:andiapps-dev/decap-cloudflare-preview-status
+npm install @andiapps-dev/decap-cloudflare-preview-status
 ```
 
 Add a postinstall hook to your own `package.json` so every `npm install`/
@@ -63,7 +75,7 @@ then genuinely pulls in fixes):
 ```json
 {
   "scripts": {
-    "postinstall": "node node_modules/decap-cloudflare-preview-status/scripts/sync.mjs"
+    "postinstall": "node node_modules/@andiapps-dev/decap-cloudflare-preview-status/scripts/sync.mjs"
   }
 }
 ```
@@ -340,6 +352,16 @@ change won't show there even though the deployment API says "success",
 which looks exactly like a data bug until you realize you're looking at an
 old, immutable URL. The alias always redirects to the latest deployment
 for that branch, so one link stays correct across every subsequent Save.
+
+## Releasing
+
+```bash
+npm version patch   # or minor / major: bumps package.json, commits, tags
+git push --follow-tags
+```
+
+The tag starts `.github/workflows/publish.yml`, which runs the tests and
+publishes to GitHub Packages.
 
 ## License
 
