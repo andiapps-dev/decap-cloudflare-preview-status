@@ -10,7 +10,8 @@ card: "Accurate preview status for Decap CMS on Cloudflare Pages, plus Bulk Publ
 kind: "Developer tool · Decap CMS"
 color: blue
 tags: ["Decap CMS", "Cloudflare Pages", "Functions", "GitHub"]
-command: "npm install github:andiapps-dev/decap-cloudflare-preview-status"
+command: "npm install @andiapps-dev/decap-cloudflare-preview-status"
+package: true
 os: "Cloudflare Pages"
 category: DeveloperApplication
 desktop:
@@ -28,8 +29,10 @@ Decap's editorial workflow opens a branch and pull request for every save, and C
 ## Install
 
 ```
-npm install github:andiapps-dev/decap-cloudflare-preview-status
+npm install @andiapps-dev/decap-cloudflare-preview-status
 ```
+
+The package is on GitHub Packages, which needs a token with `read:packages` to install even though it is public. The [README](https://github.com/andiapps-dev/decap-cloudflare-preview-status#install) shows the `.npmrc` to add.
 
 Add a `postinstall` script that runs the package's sync, so each install copies the Functions and admin files into your project, then add the environment variables and a GitHub webhook. The [README](https://github.com/andiapps-dev/decap-cloudflare-preview-status#install) has every step and the variable list.
 
