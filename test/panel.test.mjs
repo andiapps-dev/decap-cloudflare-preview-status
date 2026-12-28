@@ -13,7 +13,7 @@ function load(fetch) {
   const window = {};
   vm.runInNewContext(SOURCE, {
     window,
-    fetch: async (url, init) => (url.startsWith('https://api.github.com') ? fetch(url, init) : { json: async () => ({}) }),
+    fetch: async (url, init) => (new URL(url).origin === 'https://api.github.com' ? fetch(url, init) : { json: async () => ({}) }),
     document: { createElement: node, getElementById: () => null, body: node() },
     setInterval() {},
     setTimeout() {},
