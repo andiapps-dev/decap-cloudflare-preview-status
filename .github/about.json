@@ -1,0 +1,5 @@
+{
+  "description": "Cloudflare Pages Functions that show Decap CMS editors real build status, plus Bulk Publish to combine several drafts into one production build.",
+  "homepage": "https://andiapps.com/decap-cloudflare-preview-status",
+  "topics": ["decap-cms", "cloudflare-pages", "cloudflare-workers", "github", "editorial-workflow", "preview-deployments", "cms"]
+}

@@ -340,3 +340,7 @@ change won't show there even though the deployment API says "success",
 which looks exactly like a data bug until you realize you're looking at an
 old, immutable URL. The alias always redirects to the latest deployment
 for that branch, so one link stays correct across every subsequent Save.
+
+## License
+
+MIT. See [LICENSE](LICENSE). To report a security problem, see [SECURITY.md](SECURITY.md).
