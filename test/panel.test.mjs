@@ -178,3 +178,13 @@ test('Cloudflare status ignores trouble outside what a site uses', () => {
   assert.equal(panel.cloudflareHealth({ components }).text, 'Pages major outage');
   assert.equal(panel.cloudflareHealth({ components: [] }).text, 'Could not check');
 });
+
+test('the button counts this branch\'s drafts', async () => {
+  const gh = fakeGitHub(scenario());
+  const panel = load(gh.api);
+  assert.equal((await panel.listDrafts('t', REPO, 'preview')).length, 3);
+  assert.equal(panel.buttonLabel(3), 'Bulk Publish All 3 Drafts');
+  assert.equal(panel.buttonLabel(1), 'Bulk Publish 1 Draft');
+  assert.equal(panel.buttonLabel(null), 'Bulk Publish Drafts');
+  assert.equal(gh.writes.length, 0);
+});
