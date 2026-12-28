@@ -224,10 +224,13 @@ doesn't yet.
 ## Cybertron Developer Mode panel
 
 `public/admin/preview-status.js` also puts a small panel in the bottom-right
-corner of every `/admin` page: GitHub and Cloudflare status, and **Publish
-drafts…**.
+corner of every `/admin` page: GitHub and Cloudflare status, and **Bulk Publish
+All N Drafts**.
 
-### Publish drafts
+### Bulk Publish All N Drafts
+
+The number is the drafts waiting on the branch, re-read every minute, after a
+Save and when the window regains focus.
 
 Publishes the open `cms/*` drafts of **the branch this `/admin` is editing**
 (`backend.branch` in `config.yml`) as one commit, so there is one build. It

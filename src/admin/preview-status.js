@@ -314,8 +314,8 @@
 
   const same = (a, b) => (a && a.sha) === (b && b.sha) && (a && a.mode) === (b && b.mode);
 
-  // Works out what publishing would do, without changing anything.
-  async function planPublish(token, repo, branch) {
+  // The open drafts waiting on this branch.
+  async function listDrafts(token, repo, branch) {
     const pulls = [];
     for (let page = 1; ; page += 1) {
       const batch = await github(token, `/repos/${repo}/pulls?state=open&base=${encodeURIComponent(branch)}&per_page=100&page=${page}`);
@@ -324,7 +324,7 @@
     }
     // Only the editor's own drafts aimed at this branch. A fork can name its
     // branch cms/... too, so those are left out.
-    const drafts = pulls
+    return pulls
       .filter((pr) => pr.base.ref === branch && pr.head.ref.startsWith('cms/'))
       .filter((pr) => pr.head.repo && pr.head.repo.full_name === repo)
       .sort((a, b) => a.number - b.number)
@@ -337,6 +337,11 @@
         changes: [],
         problem: null,
       }));
+  }
+
+  // Works out what publishing would do, without changing anything.
+  async function planPublish(token, repo, branch) {
+    const drafts = await listDrafts(token, repo, branch);
 
     const ref = await github(token, `/repos/${repo}/git/ref/heads/${branch}`);
     const baseSha = ref.object.sha;
@@ -438,6 +443,17 @@
     }
   }
 
+  async function readBackend() {
+    return parseBackend(await (await fetch('/admin/config.yml', { cache: 'no-store' })).text());
+  }
+
+  // null means the number is not known (not logged in, or GitHub unreachable).
+  function buttonLabel(count) {
+    if (count === null) return 'Bulk Publish Drafts';
+    if (count === 1) return 'Bulk Publish 1 Draft';
+    return `Bulk Publish All ${count} Drafts`;
+  }
+
   function element(tag, text, css) {
     const node = document.createElement(tag);
     if (text) node.textContent = text;
@@ -469,9 +485,10 @@
     try {
       const token = editorToken();
       if (!token) throw new Error('Log in to the editor first.');
-      const backend = parseBackend(await (await fetch('/admin/config.yml', { cache: 'no-store' })).text());
+      const backend = await readBackend();
       if (!backend) throw new Error('Could not read the repository from config.yml.');
       const plan = await planPublish(token, backend.repo, backend.branch);
+      showCount(plan.drafts.length);
       if (!plan.drafts.length) {
         message.textContent = `There are no drafts waiting on ${plan.branch}.`;
         cancel.textContent = 'Close';
@@ -519,6 +536,7 @@
           publish.disabled = false;
           publish.onclick = () => window.location.reload();
           cancel.textContent = 'Close';
+          refreshCount();
         } catch (e) {
           message.textContent = `❌ ${e.message}`;
           publish.remove();
@@ -579,10 +597,27 @@
     'display:flex;flex-direction:column;gap:6px;');
   widget.id = 'service-status-widget';
   const rows = element('div', '', 'display:flex;flex-direction:column;gap:4px;');
-  const publishButton = element('button', 'Publish drafts…', `${BUTTON_CSS}background:#4fc3f7;color:#08222f;`);
+  const publishButton = element('button', buttonLabel(null), `${BUTTON_CSS}background:#4fc3f7;color:#08222f;`);
   publishButton.type = 'button';
   publishButton.onclick = openPublishDialog;
   widget.append(element('strong', 'Cybertron Developer Mode', 'font-size:13px;letter-spacing:0.3px;'), rows, publishButton);
+
+  function showCount(count) {
+    publishButton.textContent = buttonLabel(count);
+    publishButton.disabled = count === 0;
+    publishButton.style.opacity = count === 0 ? '0.5' : '1';
+    publishButton.style.cursor = count === 0 ? 'default' : 'pointer';
+  }
+
+  async function refreshCount() {
+    try {
+      const token = editorToken();
+      const backend = token && (await readBackend());
+      showCount(backend ? (await listDrafts(token, backend.repo, backend.branch)).length : null);
+    } catch (e) {
+      showCount(null);
+    }
+  }
 
   async function checkServiceStatus() {
     const results = await Promise.all(
@@ -604,9 +639,16 @@
     });
   }
 
-  window.CybertronPanel = { parseBackend, planPublish, publishDrafts, cloudflareHealth };
+  window.CybertronPanel = { parseBackend, listDrafts, buttonLabel, planPublish, publishDrafts, cloudflareHealth };
 
   document.body.appendChild(widget);
   checkServiceStatus();
   setInterval(checkServiceStatus, STATUS_CHECK_INTERVAL_MS);
+
+  // Logging in, saving, publishing and deleting all change the number, and
+  // not all of them raise a CMS event, so it is also re-read every minute.
+  refreshCount();
+  setInterval(refreshCount, 60 * 1000);
+  window.addEventListener?.('focus', refreshCount);
+  window.CMS?.registerEventListener?.({ name: 'postSave', handler: () => { refreshCount(); } });
 })();
