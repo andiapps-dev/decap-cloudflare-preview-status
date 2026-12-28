@@ -38,6 +38,12 @@
         // same instant for no reason.
         "crons": ["0 7 * * SUN"]
       }
+    },
+    "healthyheroes": {
+      "triggers": {
+        // Another hour later, same reasoning as above.
+        "crons": ["0 8 * * SUN"]
+      }
     }
   }
 }
