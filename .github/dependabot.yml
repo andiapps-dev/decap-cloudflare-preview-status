@@ -1,0 +1,19 @@
+# Version-update PRs are off (open-pull-requests-limit: 0): dependency changes are made and tested from the local
+# checkout, then pushed. Dependabot still raises security alerts for the dependency graph. Security-update PRs are a
+# repository setting, separate from this file.
+version: 2
+updates:
+  - package-ecosystem: "npm"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 0
+    cooldown:
+      default-days: 7
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 0
+    cooldown:
+      default-days: 7

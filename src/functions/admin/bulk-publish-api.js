@@ -7,10 +7,10 @@
 // over static assets at the same path. Naming the Function's own route
 // bulk-publish.html would have made the static page permanently
 // unreachable (every request redirected straight into this Function
-// instead) -- exactly the trap already documented and avoided for
-// capitaledge's /api/consultation vs /consultation. Confirmed live in
-// production before this fix: hitting /admin/bulk-publish.html on both
-// djvrx and capitaledge returned this Function's JSON, never the page.
+// instead) -- the same trap as a Function at /api/consultation hiding a
+// static /consultation page. Confirmed live in production before this
+// fix: hitting /admin/bulk-publish.html on both sites using this package
+// returned this Function's JSON, never the page.
 //
 // Every Decap Save (publish_mode: editorial_workflow) opens its own
 // cms/<collection>/<slug> branch + PR, and each individual "Publish"
@@ -162,10 +162,9 @@ function getBulkState(project) {
 }
 
 // `includes` only matters when setting is 'custom'; omit it otherwise.
-// This package's actual target projects (djvrx, capitaledge) are
-// documented as always running the normal "all branches preview" resting
-// state (preview_branch_includes: ["*"], confirmed in djvrx's README),
-// so restoring to the literal value 'all' is correct for them
+// This package assumes its target projects always run the normal "all
+// branches preview" resting state (preview_branch_includes: ["*"]), so
+// restoring to the literal value 'all' is correct for them
 // specifically -- this is NOT a generic "restore whatever arbitrary
 // previous setting existed" mechanism, deliberately simpler than that.
 async function setPreviewConfig(env, { setting, includes }) {

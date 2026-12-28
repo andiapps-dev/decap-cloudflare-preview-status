@@ -1,0 +1,20 @@
+name: Security
+
+# Known-vulnerability checks on changes to dependencies. The package itself
+# has no runtime dependencies; this guards anything added later and the
+# actions the workflows use.
+on:
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  dependency-review:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/dependency-review-action@v5
+        with:
+          fail-on-severity: high
